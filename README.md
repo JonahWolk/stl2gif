@@ -10,6 +10,8 @@ A browser tool that turns STL files into rotating turntable GIFs. Upload a part 
 - 16-color palette plus a custom color picker
 - Material presets: matte, glossy and translucent plastic, rubber, steel, brushed aluminum, chrome, brass, copper, glass and wood
 - Per-part opacity and show/hide
+- Move a selected part left/right, up/down and back/forward, with an adjustable step
+- Rotate a selected part, or the whole model, on all three axes, with optional 5° snapping
 - Rotation speed slider (RPM) and clockwise or counterclockwise direction
 - Light, dark, or match-device background
 - GIF size from 320 to 1080 px, frame rates from 14 to 50 fps, optional dithering
@@ -39,14 +41,17 @@ Then open http://localhost:8000. An internet connection is needed the first time
 1. Select **Upload STL files**, drop files onto the preview, or try **Load sample assembly**.
 2. If the model lies on its side, switch **Up direction** between Z up and Y up.
 3. Pick **All parts** or a single part, then choose a color, material and opacity.
-4. Set the speed and direction. The corner marks in the preview show the square area the GIF captures. Orbit and zoom until the framing looks right.
-5. Choose a size and frame rate, select **Create GIF**, check the result, and select **Download GIF**.
+4. To reposition a part, select it and use **Move** and **Rotate**. With **All parts** selected, **Rotate** turns the whole model, which is handy for standing it up the way you want.
+5. Set the speed and direction. The corner marks in the preview show the square area the GIF captures. Orbit and zoom until the framing looks right.
+6. Choose a size and frame rate, select **Create GIF**, check the result, and select **Download GIF**.
 
 ## Notes and limits
 
 **Part detection.** STL files store triangles only, with no part names or assembly structure. With splitting on, any group of triangles that doesn't touch the rest becomes its own part. Parts that share faces or are fused together stay as one piece, and a part with a sealed internal cavity may split into an inner and outer shell. For exact parts, export the assembly from your CAD tool as one STL per component and upload them together, or turn splitting off. Tiny loose fragments are grouped into a single "small fragments" part.
 
 **GIF format.** A GIF holds at most 256 colors, so smooth shading on metal can band a little; dithering helps. GIFs have no partial transparency either, so glass and translucent plastic are blended with the background color in the exported file rather than being see-through. Frame timing is stored in steps of 10 ms, which is why the frame rates are fixed values.
+
+**Moving parts.** Moves are in millimetres (strictly, whatever unit the STL was saved in) along the model's own left/right, up/down and back/forward directions. Select **Reset view** to re-centre the spin and camera after big moves.
 
 **File size.** Slow speeds at high frame rates make long loops with many frames. The panel shows the frame count before you export; raise the speed or lower the frame rate to keep files small.
 

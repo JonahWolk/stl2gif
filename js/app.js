@@ -26,6 +26,9 @@ const state = {
   cancelled: false,
   nextId: 1,
   gifUrl: null,
+  modelRot: { x: 0, y: 0, z: 0 },   // degrees, whole model
+  snap: true,                       // rotation snaps to 5 degrees
+  moveStep: 1,                      // millimetres (file units) per nudge
 };
 
 /* ---------- Scene ---------- */
@@ -74,11 +77,13 @@ const ground = (() => {
 })();
 scene.add(ground);
 
-// turntable spins; center moves the model's middle onto the spin axis; orient fixes the up axis
+// turntable spins; center moves the model's middle onto the spin axis; modelRot turns the whole model.
+// Each part sits in its own pivot (position and rotation) with a wrap inside that fixes the up axis.
 const turntable = new THREE.Group();
 const center = new THREE.Group();
-const orient = new THREE.Group();
-turntable.add(center); center.add(orient); scene.add(turntable);
+const modelRot = new THREE.Group();
+turntable.add(center); center.add(modelRot); scene.add(turntable);
+const DEG = Math.PI / 180;
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -158,11 +163,23 @@ function styleMesh(p) {
 
 function makePart(geometry, name, colorIndex) {
   const material = new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide });
+  // Move the geometry so the part's middle sits at its pivot; it then rotates in place
+  geometry.computeBoundingBox();
+  const centroid = geometry.boundingBox.getCenter(new THREE.Vector3());
+  geometry.translate(-centroid.x, -centroid.y, -centroid.z);
   const mesh = new THREE.Mesh(geometry, material);
+  const wrap = new THREE.Group();
+  const pivot = new THREE.Group();
+  wrap.add(mesh); pivot.add(wrap);
   const part = {
     id: state.nextId++,
     name,
     mesh,
+    wrap,
+    pivot,
+    centroid,                         // in file coordinates
+    offset: new THREE.Vector3(),      // move, in upright model axes
+    rot: { x: 0, y: 0, z: 0 },        // degrees, about the part's middle
     color: AUTO_COLORS[colorIndex % AUTO_COLORS.length],
     materialKey: 'plastic-matte',
     opacity: 1,
@@ -176,7 +193,7 @@ function makePart(geometry, name, colorIndex) {
 
 function clearParts() {
   for (const p of state.parts) {
-    orient.remove(p.mesh);
+    modelRot.remove(p.pivot);
     p.mesh.geometry.dispose();
     p.mesh.material.dispose();
   }
@@ -202,38 +219,56 @@ function rebuildParts() {
       const geo = g === f.geometry ? f.geometry.clone() : g;
       const part = makePart(geo, name, colorIndex++);
       const old = previous.get(name);
-      if (old) Object.assign(part, { color: old.color, materialKey: old.materialKey, opacity: old.opacity, visible: old.visible });
+      if (old) Object.assign(part, { color: old.color, materialKey: old.materialKey, opacity: old.opacity, visible: old.visible, rot: { ...old.rot } });
+      if (old) part.offset.copy(old.offset);
       if (state.files.length === 1 && pieces.length === 1 && !old) part.color = '#c0c0c0';
       styleMesh(part);
-      orient.add(part.mesh);
+      modelRot.add(part.pivot);
       state.parts.push(part);
     });
   }
   layoutModel();
+  fillMoveSteps();
   renderPartsList();
   syncEditor();
   updateChrome();
 }
 
-function layoutModel() {
-  orient.rotation.set(state.upAxis === 'z' ? -Math.PI / 2 : 0, 0, 0);
-  center.position.set(0, 0, 0);
+// Puts every part where its move and rotation say, then measures the model.
+// recenter keeps the spin axis through the model's middle; refit re-aims the camera.
+function layoutModel({ recenter = true, refit = true } = {}) {
+  const up = new THREE.Euler(state.upAxis === 'z' ? -Math.PI / 2 : 0, 0, 0);
+  modelRot.rotation.set(state.modelRot.x * DEG, state.modelRot.y * DEG, state.modelRot.z * DEG);
+  for (const p of state.parts) {
+    p.wrap.rotation.copy(up);
+    p.pivot.position.copy(p.centroid).applyEuler(up).add(p.offset);
+    p.pivot.rotation.set(p.rot.x * DEG, p.rot.y * DEG, p.rot.z * DEG);
+  }
   const savedSpin = turntable.rotation.y;
   turntable.rotation.y = 0;
+  if (recenter) center.position.set(0, 0, 0);
   scene.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(orient);
+  let box = new THREE.Box3().setFromObject(modelRot);
+  if (recenter && !box.isEmpty()) {
+    const c = box.getCenter(new THREE.Vector3());
+    center.position.copy(c).multiplyScalar(-1);
+    box.translate(center.position);
+  }
   turntable.rotation.y = savedSpin;
+  scene.updateMatrixWorld(true);
   if (box.isEmpty()) return;
-  const c = box.getCenter(new THREE.Vector3());
-  center.position.copy(c).multiplyScalar(-1);
   const size = box.getSize(new THREE.Vector3());
   state.extents = size;
-  state.radius = size.length() / 2 || 1;
-  const footprint = Math.hypot(size.x, size.z) * 1.35 || 1;
+  // Shadow covers everything the turntable sweeps through
+  const reach = Math.hypot(Math.max(Math.abs(box.min.x), Math.abs(box.max.x)), Math.max(Math.abs(box.min.z), Math.abs(box.max.z)));
+  const footprint = reach * 2.7 || 1;
   ground.scale.set(footprint, footprint, 1);
-  ground.position.y = -size.y / 2 - size.y * 0.003;
+  ground.position.y = box.min.y - size.y * 0.003;
   updateGround();
-  fitCamera();
+  if (refit) {
+    state.radius = Math.hypot(reach, Math.max(Math.abs(box.min.y), Math.abs(box.max.y))) || 1;
+    fitCamera();
+  }
 }
 
 function fitCamera() {
@@ -380,6 +415,153 @@ function syncEditor() {
   $('#opacity-out').textContent = op === null ? (ts.length ? 'Mixed' : '100%') : `${Math.round(op * 100)}%`;
   const disabled = !state.parts.length;
   document.querySelectorAll('#editor button, #editor select, #editor input').forEach((el) => { el.disabled = disabled; });
+  syncTransform();
+}
+
+/* ---------- Move and rotate ---------- */
+
+const AXES = ['x', 'y', 'z'];
+// Move rows in plain words; y is up in the upright model
+const MOVE_ROWS = [
+  { axis: 'x', label: 'Left / right' },
+  { axis: 'y', label: 'Down / up' },
+  { axis: 'z', label: 'Back / forward' },
+];
+const ROT_ROWS = [
+  { axis: 'x', label: 'Tilt (X)' },
+  { axis: 'y', label: 'Turn (Y, vertical)' },
+  { axis: 'z', label: 'Roll (Z)' },
+];
+
+function singlePart() {
+  return state.selected !== null && state.parts.length > 1 ? state.parts.find((p) => p.id === state.selected) : null;
+}
+// Rotation edits the selected part, or the whole model when all parts are selected
+function rotTarget() {
+  const p = singlePart();
+  return p ? p.rot : state.modelRot;
+}
+function rotStep() { return state.snap ? 5 : 1; }
+function snapAngle(v) {
+  const s = rotStep();
+  let a = Math.round(v / s) * s;
+  a = ((a + 180) % 360 + 360) % 360 - 180; // keep within -180..180
+  return a === -180 ? 180 : a;
+}
+function niceStep(size) {
+  const raw = size / 60;
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  const n = raw / p;
+  return (n < 2 ? 1 : n < 5 ? 2 : 5) * p;
+}
+function fmtNum(v) { return String(Math.round(v * 1000) / 1000); }
+
+function buildTransformUI() {
+  const moveBox = $('#move-rows');
+  for (const r of MOVE_ROWS) {
+    const row = document.createElement('div');
+    row.className = 'nudge';
+    row.innerHTML = `<span class="nudge-label">${r.label}</span>
+      <button type="button" class="btn btn-icon" data-move="${r.axis}" data-sign="-1" aria-label="${r.label}, decrease">−</button>
+      <input type="number" class="num" data-move-input="${r.axis}" step="any" aria-label="${r.label} offset">
+      <button type="button" class="btn btn-icon" data-move="${r.axis}" data-sign="1" aria-label="${r.label}, increase">+</button>`;
+    moveBox.append(row);
+  }
+  const rotBox = $('#rot-rows');
+  for (const r of ROT_ROWS) {
+    const row = document.createElement('div');
+    row.className = 'rot-row';
+    row.innerHTML = `<div class="rot-head"><span>${r.label}</span>
+        <span class="rot-val"><input type="number" class="num num-small" data-rot-input="${r.axis}" aria-label="${r.label} in degrees">°</span></div>
+      <div class="rot-ctl">
+        <button type="button" class="btn btn-icon" data-rot="${r.axis}" data-sign="-1" aria-label="${r.label}, rotate back">−</button>
+        <input type="range" min="-180" max="180" step="5" data-rot-range="${r.axis}" aria-label="${r.label}">
+        <button type="button" class="btn btn-icon" data-rot="${r.axis}" data-sign="1" aria-label="${r.label}, rotate forward">+</button>
+      </div>`;
+    rotBox.append(row);
+  }
+
+  const afterMove = () => { layoutModel({ recenter: false, refit: false }); updateChrome(); syncTransform(); };
+  const afterRot = () => {
+    // Turning the whole model re-centres it on the spin axis; turning one part doesn't
+    layoutModel({ recenter: !singlePart(), refit: false });
+    updateChrome(); syncTransform();
+  };
+
+  document.querySelectorAll('[data-move]').forEach((b) => b.addEventListener('click', () => {
+    const p = singlePart(); if (!p) return;
+    p.offset[b.dataset.move] += Number(b.dataset.sign) * state.moveStep;
+    afterMove();
+  }));
+  document.querySelectorAll('[data-move-input]').forEach((inp) => inp.addEventListener('change', () => {
+    const p = singlePart(); if (!p) return;
+    const v = Number(inp.value);
+    if (Number.isFinite(v)) p.offset[inp.dataset.moveInput] = v;
+    afterMove();
+  }));
+  document.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => {
+    const r = rotTarget(), ax = b.dataset.rot;
+    r[ax] = snapAngle(r[ax] + Number(b.dataset.sign) * rotStep());
+    afterRot();
+  }));
+  document.querySelectorAll('[data-rot-range]').forEach((inp) => inp.addEventListener('input', () => {
+    rotTarget()[inp.dataset.rotRange] = snapAngle(Number(inp.value));
+    afterRot();
+  }));
+  document.querySelectorAll('[data-rot-input]').forEach((inp) => inp.addEventListener('change', () => {
+    const v = Number(inp.value);
+    if (Number.isFinite(v)) rotTarget()[inp.dataset.rotInput] = snapAngle(v);
+    afterRot();
+  }));
+
+  $('#snap-toggle').addEventListener('change', (e) => {
+    state.snap = e.target.checked;
+    const r = rotTarget();
+    AXES.forEach((ax) => { r[ax] = snapAngle(r[ax]); });
+    afterRot();
+  });
+  $('#move-step').addEventListener('change', (e) => { state.moveStep = Number(e.target.value); });
+  $('#reset-transform').addEventListener('click', () => {
+    const p = singlePart();
+    if (p) { p.offset.set(0, 0, 0); p.rot = { x: 0, y: 0, z: 0 }; afterMove(); }
+    else { state.modelRot = { x: 0, y: 0, z: 0 }; afterRot(); }
+  });
+}
+
+function fillMoveSteps() {
+  const sel = $('#move-step');
+  const size = state.extents ? Math.max(state.extents.x, state.extents.y, state.extents.z) : 100;
+  const base = niceStep(size);
+  const steps = [base / 10, base, base * 5, base * 10].map((v) => Number(v.toPrecision(3)));
+  const keep = steps.includes(state.moveStep) ? state.moveStep : base;
+  sel.innerHTML = steps.map((s) => `<option value="${s}">${fmtNum(s)} mm</option>`).join('');
+  sel.value = String(Number(keep.toPrecision(3)));
+  state.moveStep = Number(sel.value);
+}
+
+function syncTransform() {
+  const has = state.parts.length > 0;
+  const p = singlePart();
+  $('#transform').hidden = !has;
+  if (!has) return;
+  $('#move-block').hidden = !p;
+  $('#move-hint').hidden = !!p || state.parts.length < 2;
+  $('#transform-target').textContent = p ? p.name : 'the whole model';
+  $('#reset-transform').textContent = p ? 'Reset this part' : 'Reset model rotation';
+  if (p) AXES.forEach((ax) => {
+    const inp = document.querySelector(`[data-move-input="${ax}"]`);
+    if (document.activeElement !== inp) inp.value = fmtNum(p.offset[ax]);
+  });
+  const r = rotTarget();
+  AXES.forEach((ax) => {
+    const range = document.querySelector(`[data-rot-range="${ax}"]`);
+    range.step = String(rotStep());
+    range.value = String(r[ax]);
+    paintRange(range);
+    const inp = document.querySelector(`[data-rot-input="${ax}"]`);
+    inp.step = String(rotStep());
+    if (document.activeElement !== inp) inp.value = String(r[ax]);
+  });
 }
 
 function edit(fn) {
@@ -403,10 +585,8 @@ function updateChrome() {
     $('#tb-parts').textContent = fmt(state.parts.length);
     $('#tb-tris').textContent = fmt(state.parts.reduce((s, p) => s + p.triangles, 0));
     const e = state.extents;
-    // Extents are listed in the model's own axes (X, Y, Z of the file)
-    const [x, y, z] = state.upAxis === 'z' ? [e.x, e.z, e.y] : [e.x, e.y, e.z];
-    $('#tb-ext').textContent = `${round(x)} × ${round(y)} × ${round(z)}`;
-    $('#tb-ext').title = 'X × Y × Z in file units (usually mm)';
+    $('#tb-ext').textContent = `${round(e.x)} × ${round(e.z)} × ${round(e.y)}`;
+    $('#tb-ext').title = 'Width × depth × height in file units (usually mm)';
   }
   updateFrameInfo();
   updateGround();
@@ -473,7 +653,7 @@ $('#clear-btn').addEventListener('click', () => {
   renderPartsList(); syncEditor(); updateChrome();
 });
 $('#split-toggle').addEventListener('change', (e) => { state.autoSplit = e.target.checked; if (state.files.length) rebuildParts(); });
-$('#up-axis').addEventListener('change', (e) => { state.upAxis = e.target.value; if (state.parts.length) { layoutModel(); updateChrome(); } });
+$('#up-axis').addEventListener('change', (e) => { state.upAxis = e.target.value; if (state.parts.length) { layoutModel(); updateChrome(); syncTransform(); } });
 
 $('#speed').addEventListener('input', (e) => { state.rpm = Number(e.target.value); paintRange(e.target); updateFrameInfo(); });
 $('#opacity').addEventListener('input', (e) => paintRange(e.target));
@@ -497,7 +677,7 @@ document.querySelectorAll('[data-theme][role="radio"]').forEach((b) => b.addEven
 $('#size').addEventListener('change', (e) => { state.size = Number(e.target.value); });
 $('#fps').addEventListener('change', (e) => { state.delay = Number(e.target.value); updateFrameInfo(); });
 $('#frame-toggle').addEventListener('change', updateChrome);
-$('#reset-view').addEventListener('click', fitCamera);
+$('#reset-view').addEventListener('click', () => layoutModel({ recenter: true, refit: true }));
 
 /* ---------- Drag and drop ---------- */
 
@@ -652,6 +832,7 @@ $('#close-btn').addEventListener('click', () => { $('#overlay').hidden = true; $
 
 /* ---------- Start ---------- */
 
+buildTransformUI();
 applyTheme();
 paintRange($('#speed'));
 paintRange($('#opacity'));

@@ -73,6 +73,26 @@
         </label>
       </section>
 
+      <section class="group" aria-labelledby="h-transform" id="transform" hidden>
+        <h2 id="h-transform">Position and rotation</h2>
+        <p class="editing">Changing <strong id="transform-target">the whole model</strong></p>
+        <p id="move-hint" class="hint">Select a single part to move it.</p>
+        <div id="move-block">
+          <div class="subhead">
+            <h3>Move</h3>
+            <label class="inline-select"><span>Step</span><select id="move-step" aria-label="Move step"></select></label>
+          </div>
+          <div id="move-rows"></div>
+        </div>
+        <div class="subhead"><h3>Rotate</h3></div>
+        <div id="rot-rows"></div>
+        <label class="check">
+          <input id="snap-toggle" type="checkbox" checked>
+          <span>Snap rotation to 5°</span>
+        </label>
+        <button id="reset-transform" class="btn" type="button">Reset model rotation</button>
+      </section>
+
       <section class="group" aria-labelledby="h-motion">
         <h2 id="h-motion">Rotation</h2>
         <label class="field">
