@@ -31,7 +31,7 @@
       <section class="group" aria-labelledby="h-files">
         <h2 id="h-files">Files</h2>
         <div class="row">
-          <label class="btn btn-primary" for="file-input">Upload STL files</label>
+          <label class="btn btn-primary" for="file-input" tabindex="0" id="upload-label">Upload STL files</label>
           <input id="file-input" type="file" accept=".stl" multiple hidden>
           <button id="clear-btn" class="btn" type="button" disabled>Clear all</button>
         </div>
@@ -94,6 +94,10 @@
           <button type="button" role="radio" data-theme="dark" aria-checked="false">Dark</button>
           <button type="button" role="radio" data-theme="auto" aria-checked="true">Match device</button>
         </div>
+        <label class="check">
+          <input id="shadow-toggle" type="checkbox" checked>
+          <span>Soft shadow under the model</span>
+        </label>
       </section>
 
       <section class="group" aria-labelledby="h-export">
@@ -138,6 +142,17 @@
       <div id="crop" class="crop" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
       <div id="empty" class="empty">
+        <svg class="empty-art" viewBox="0 0 160 120" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path d="M80 22 112 40v36L80 94 48 76V40Z"/>
+            <path d="M48 40l32 18 32-18M80 58v36" />
+            <path d="M80 58v36" stroke-dasharray="0"/>
+          </g>
+          <g fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round">
+            <path d="M28 82c-8 6-8 13 6 19 26 11 80 11 104-2 10-6 9-12-1-17"/>
+            <path d="M131 76l7 6-9 3"/>
+          </g>
+        </svg>
         <p class="empty-title">Drop STL files here</p>
         <p>Or upload them from the panel. Nothing leaves your computer.</p>
         <button id="sample-btn" class="btn" type="button">Load sample assembly</button>
