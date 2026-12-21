@@ -20,7 +20,7 @@ const state = {
   theme: 'auto',
   upAxis: 'z',
   autoSplit: true,
-  delay: 40,
+  delay: 30,
   size: 480,
   exporting: false,
   cancelled: false,
@@ -598,8 +598,11 @@ function frameCount() {
 function updateFrameInfo() {
   const n = frameCount();
   const secs = (n * state.delay) / 1000;
-  let text = `One full turn: ${n} frames, ${secs.toFixed(1)} s loop.`;
-  if (n > 400) text += ' That’s a long loop and a large file. Raise the speed or lower the frame rate to shrink it.';
+  const step = 360 / n;
+  let text = `One full turn: ${n} frames, ${secs.toFixed(1)} s loop, ${step.toFixed(1)}° per frame.`;
+  if (step > 2.5) text += ' Over about 2° per frame the motion looks choppy. Lower the speed or raise the frame rate.';
+  else if (n > 400) text += ' That’s a long loop and a large file. Raise the speed or lower the frame rate to shrink it.';
+  if (state.delay === 20) text += ' Some apps play 50 fps GIFs slower than intended; 33 fps is the safest smooth choice.';
   $('#frame-info').textContent = text;
   $('#speed-out').textContent = `${state.rpm} RPM`;
 }
