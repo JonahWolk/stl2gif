@@ -1,0 +1,608 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { splitGeometry } from './splitter.js';
+import { PALETTE, AUTO_COLORS, MATERIALS } from './materials.js';
+import { encodeGif } from './gif-export.js';
+
+const $ = (s) => document.querySelector(s);
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+const state = {
+  files: [],          // { name, geometry } raw uploads, kept so splitting can be redone
+  parts: [],          // { id, name, mesh, color, materialKey, opacity, visible, triangles }
+  selected: null,     // part id, or null for all parts
+  rpm: 10,
+  dir: 1,             // 1 = counterclockwise seen from above, -1 = clockwise
+  playing: !reduceMotion,
+  theme: 'auto',
+  upAxis: 'z',
+  autoSplit: true,
+  delay: 40,
+  size: 480,
+  exporting: false,
+  cancelled: false,
+  nextId: 1,
+  gifUrl: null,
+};
+
+/* ---------- Scene ---------- */
+
+const viewportEl = $('#viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+viewportEl.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
+keyLight.position.set(1, 2, 3);
+camera.add(keyLight);
+scene.add(camera);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 0.35));
+
+// turntable spins; center moves the model's middle onto the spin axis; orient fixes the up axis
+const turntable = new THREE.Group();
+const center = new THREE.Group();
+const orient = new THREE.Group();
+turntable.add(center); center.add(orient); scene.add(turntable);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+const loader = new STLLoader();
+const raycaster = new THREE.Raycaster();
+const highlight = new THREE.Color();
+
+/* ---------- Helpers ---------- */
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+function toast(msg, ms = 3200) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), ms);
+}
+function baseName(file) { return file.replace(/\.stl$/i, ''); }
+function fmt(n) { return n.toLocaleString('en-US'); }
+function round(n) { return n >= 100 ? Math.round(n) : Math.round(n * 10) / 10; }
+
+/* ---------- Theme ---------- */
+
+function applyTheme() {
+  const resolved = state.theme === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : state.theme;
+  document.documentElement.dataset.theme = resolved;
+  scene.background = new THREE.Color(cssVar('--viewport'));
+  highlight.set(cssVar('--accent'));
+  state.parts.forEach(styleMesh);
+  document.querySelectorAll('[data-theme][role="radio"]').forEach((b) =>
+    b.setAttribute('aria-checked', String(b.dataset.theme === state.theme)));
+}
+darkQuery.addEventListener('change', () => { if (state.theme === 'auto') applyTheme(); });
+
+/* ---------- Parts ---------- */
+
+function styleMesh(p) {
+  const m = p.mesh.material;
+  const preset = MATERIALS[p.materialKey];
+  const wasTransparent = m.transparent;
+  m.color.set(p.color);
+  m.metalness = preset.metalness;
+  m.roughness = preset.roughness;
+  m.clearcoat = preset.clearcoat || 0;
+  m.clearcoatRoughness = preset.clearcoatRoughness ?? 0.1;
+  m.opacity = p.opacity;
+  m.transparent = p.opacity < 1;
+  m.depthWrite = p.opacity >= 1;
+  m.envMapIntensity = preset.metalness ? 1.15 : 0.8;
+  const showHighlight = !state.exporting && state.selected === p.id;
+  m.emissive.copy(showHighlight ? highlight : new THREE.Color(0x000000));
+  m.emissiveIntensity = showHighlight ? 0.28 : 0;
+  if (wasTransparent !== m.transparent) m.needsUpdate = true;
+  p.mesh.renderOrder = m.transparent ? 1 : 0;
+  p.mesh.visible = p.visible;
+}
+
+function makePart(geometry, name, colorIndex) {
+  const material = new THREE.MeshPhysicalMaterial({ side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geometry, material);
+  const part = {
+    id: state.nextId++,
+    name,
+    mesh,
+    color: AUTO_COLORS[colorIndex % AUTO_COLORS.length],
+    materialKey: 'plastic-matte',
+    opacity: 1,
+    visible: true,
+    triangles: geometry.getAttribute('position').count / 3,
+  };
+  mesh.userData.partId = part.id;
+  styleMesh(part);
+  return part;
+}
+
+function clearParts() {
+  for (const p of state.parts) {
+    orient.remove(p.mesh);
+    p.mesh.geometry.dispose();
+    p.mesh.material.dispose();
+  }
+  state.parts = [];
+  state.selected = null;
+}
+
+// Rebuild parts from the raw files. Keeps color and finish for parts whose name survives.
+function rebuildParts() {
+  const previous = new Map(state.parts.map((p) => [p.name, p]));
+  clearParts();
+  let colorIndex = 0;
+  for (const f of state.files) {
+    let pieces = [f.geometry];
+    if (state.autoSplit) pieces = splitGeometry(f.geometry);
+    if (pieces.length > 400) {
+      toast(`${f.name} splits into ${fmt(pieces.length)} pieces, so it was kept as one part.`, 5000);
+      pieces = [f.geometry];
+    }
+    pieces.forEach((g, i) => {
+      let name = f.name;
+      if (pieces.length > 1) name = g.userData.isFragments ? `${f.name}, small fragments` : `${f.name}, piece ${i + 1}`;
+      const geo = g === f.geometry ? f.geometry.clone() : g;
+      const part = makePart(geo, name, colorIndex++);
+      const old = previous.get(name);
+      if (old) Object.assign(part, { color: old.color, materialKey: old.materialKey, opacity: old.opacity, visible: old.visible });
+      if (state.files.length === 1 && pieces.length === 1 && !old) part.color = '#c0c0c0';
+      styleMesh(part);
+      orient.add(part.mesh);
+      state.parts.push(part);
+    });
+  }
+  layoutModel();
+  renderPartsList();
+  syncEditor();
+  updateChrome();
+}
+
+function layoutModel() {
+  orient.rotation.set(state.upAxis === 'z' ? -Math.PI / 2 : 0, 0, 0);
+  center.position.set(0, 0, 0);
+  const savedSpin = turntable.rotation.y;
+  turntable.rotation.y = 0;
+  scene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(orient);
+  turntable.rotation.y = savedSpin;
+  if (box.isEmpty()) return;
+  const c = box.getCenter(new THREE.Vector3());
+  center.position.copy(c).multiplyScalar(-1);
+  const size = box.getSize(new THREE.Vector3());
+  state.extents = size;
+  state.radius = size.length() / 2 || 1;
+  fitCamera();
+}
+
+function fitCamera() {
+  const r = state.radius || 1;
+  const vfov = THREE.MathUtils.degToRad(camera.fov);
+  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
+  const dist = (r / Math.sin(Math.min(vfov, hfov) / 2)) * 1.05;
+  const dir = new THREE.Vector3(0.62, 0.42, 1).normalize();
+  camera.position.copy(dir.multiplyScalar(dist));
+  camera.near = dist / 100;
+  camera.far = dist * 100;
+  camera.updateProjectionMatrix();
+  controls.target.set(0, 0, 0);
+  controls.minDistance = r * 0.2;
+  controls.maxDistance = dist * 8;
+  controls.update();
+}
+
+/* ---------- Loading ---------- */
+
+async function loadFiles(fileList, { replace = false } = {}) {
+  const files = [...fileList].filter((f) => /\.stl$/i.test(f.name));
+  const skipped = fileList.length - files.length;
+  if (!files.length) { toast('Choose files ending in .stl.'); return; }
+  if (replace) state.files = [];
+  const taken = new Set(state.files.map((f) => f.name));
+  for (const file of files) {
+    try {
+      const geometry = loader.parse(await file.arrayBuffer());
+      if (!geometry.getAttribute('position') || geometry.getAttribute('position').count === 0) throw new Error('empty');
+      let name = baseName(file.name), n = 2;
+      while (taken.has(name)) name = `${baseName(file.name)} (${n++})`;
+      taken.add(name);
+      state.files.push({ name, geometry });
+    } catch (e) {
+      toast(`${file.name} couldn’t be read as an STL file.`, 5000);
+    }
+  }
+  if (skipped) toast(`Skipped ${skipped} file${skipped > 1 ? 's' : ''} that weren’t STL.`);
+  rebuildParts();
+}
+
+async function loadSample() {
+  try {
+    const res = await fetch('examples/sample-assembly.stl');
+    if (!res.ok) throw new Error(res.status);
+    const blob = await res.blob();
+    await loadFiles([new File([blob], 'sample-assembly.stl')], { replace: true });
+  } catch {
+    toast('The sample needs the page served from GitHub Pages or a local server.', 5000);
+  }
+}
+
+/* ---------- Panel UI ---------- */
+
+function renderPartsList() {
+  const list = $('#parts-list');
+  list.innerHTML = '';
+  $('#parts-empty').hidden = state.parts.length > 0;
+  if (!state.parts.length) return;
+
+  const row = (part) => {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    li.tabIndex = 0;
+    const sw = document.createElement('span');
+    sw.className = 'sw';
+    const nm = document.createElement('span');
+    nm.className = 'nm';
+    const ct = document.createElement('span');
+    ct.className = 'ct';
+    li.append(sw, nm, ct);
+    if (part) {
+      sw.style.background = part.color;
+      nm.textContent = part.name;
+      nm.title = part.name;
+      ct.textContent = fmt(part.triangles);
+      ct.title = 'Triangles';
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = 'eye';
+      eye.textContent = part.visible ? 'Shown' : 'Hidden';
+      eye.setAttribute('aria-pressed', String(part.visible));
+      eye.setAttribute('aria-label', `${part.visible ? 'Hide' : 'Show'} ${part.name}`);
+      eye.addEventListener('click', (e) => {
+        e.stopPropagation();
+        part.visible = !part.visible;
+        styleMesh(part);
+        renderPartsList();
+        updateChrome();
+      });
+      li.append(eye);
+      li.classList.toggle('hidden-part', !part.visible);
+      li.setAttribute('aria-selected', String(state.selected === part.id));
+      li.dataset.id = part.id;
+    } else {
+      li.className = 'all';
+      sw.classList.add('multi');
+      nm.textContent = 'All parts';
+      ct.textContent = String(state.parts.length);
+      li.append(document.createElement('span'));
+      li.setAttribute('aria-selected', String(state.selected === null));
+    }
+    const pick = () => select(part ? part.id : null);
+    li.addEventListener('click', pick);
+    li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    return li;
+  };
+
+  if (state.parts.length > 1) list.append(row(null));
+  state.parts.forEach((p) => list.append(row(p)));
+}
+
+function select(id) {
+  state.selected = state.parts.length > 1 ? id : null;
+  state.parts.forEach(styleMesh);
+  renderPartsList();
+  syncEditor();
+  const li = $(`#parts-list li[data-id="${id}"]`);
+  if (li) li.scrollIntoView({ block: 'nearest' });
+}
+
+function targets() {
+  if (state.selected === null) return state.parts;
+  return state.parts.filter((p) => p.id === state.selected);
+}
+
+function syncEditor() {
+  const ts = targets();
+  const single = state.selected !== null ? ts[0] : (state.parts.length === 1 ? state.parts[0] : null);
+  $('#edit-target').textContent = single ? single.name : 'all parts';
+  const same = (key) => ts.length && ts.every((p) => p[key] === ts[0][key]) ? ts[0][key] : null;
+  const color = same('color');
+  document.querySelectorAll('#palette button').forEach((b) =>
+    b.setAttribute('aria-pressed', String(color !== null && b.dataset.hex === color.toLowerCase())));
+  if (color) $('#custom-color').value = color;
+  const mat = same('materialKey');
+  $('#material-select').value = mat ?? '';
+  const op = same('opacity');
+  $('#opacity').value = op ?? 1;
+  $('#opacity-out').textContent = op === null ? (ts.length ? 'Mixed' : '100%') : `${Math.round(op * 100)}%`;
+  const disabled = !state.parts.length;
+  document.querySelectorAll('#editor button, #editor select, #editor input').forEach((el) => { el.disabled = disabled; });
+}
+
+function edit(fn) {
+  targets().forEach((p) => { fn(p); styleMesh(p); });
+  renderPartsList();
+  syncEditor();
+}
+
+function updateChrome() {
+  const has = state.parts.length > 0;
+  $('#empty').hidden = has;
+  $('#titleblock').hidden = !has;
+  $('#viewhint').hidden = !has;
+  $('#reset-view').hidden = !has;
+  $('#clear-btn').disabled = !has;
+  $('#export-btn').disabled = !has || !state.parts.some((p) => p.visible);
+  $('#crop').hidden = !has || !$('#frame-toggle').checked;
+  if (has) {
+    $('#tb-name').textContent = state.files.length === 1 ? state.files[0].name : `${state.files.length} files`;
+    $('#tb-name').title = state.files.map((f) => f.name).join(', ');
+    $('#tb-parts').textContent = fmt(state.parts.length);
+    $('#tb-tris').textContent = fmt(state.parts.reduce((s, p) => s + p.triangles, 0));
+    const e = state.extents;
+    // Extents are listed in the model's own axes (X, Y, Z of the file)
+    const [x, y, z] = state.upAxis === 'z' ? [e.x, e.z, e.y] : [e.x, e.y, e.z];
+    $('#tb-ext').textContent = `${round(x)} × ${round(y)} × ${round(z)}`;
+    $('#tb-ext').title = 'X × Y × Z in file units (usually mm)';
+  }
+  updateFrameInfo();
+}
+
+function frameCount() {
+  return Math.max(2, Math.round((60000 / state.rpm) / state.delay));
+}
+function updateFrameInfo() {
+  const n = frameCount();
+  const secs = (n * state.delay) / 1000;
+  let text = `One full turn: ${n} frames, ${secs.toFixed(1)} s loop.`;
+  if (n > 400) text += ' That’s a long loop and a large file. Raise the speed or lower the frame rate to shrink it.';
+  $('#frame-info').textContent = text;
+  $('#speed-out').textContent = `${state.rpm} RPM`;
+}
+
+/* ---------- Build static controls ---------- */
+
+for (const c of PALETTE) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.style.background = c.hex;
+  b.dataset.hex = c.hex;
+  b.title = c.name;
+  b.setAttribute('aria-label', c.name);
+  b.setAttribute('aria-pressed', 'false');
+  b.addEventListener('click', () => edit((p) => { p.color = c.hex; }));
+  $('#palette').append(b);
+}
+{
+  const sel = $('#material-select');
+  const mixed = document.createElement('option');
+  mixed.value = '';
+  mixed.textContent = 'Mixed';
+  mixed.hidden = true;
+  sel.append(mixed);
+  for (const [key, m] of Object.entries(MATERIALS)) {
+    const o = document.createElement('option');
+    o.value = key;
+    o.textContent = m.label;
+    sel.append(o);
+  }
+}
+
+$('#custom-color').addEventListener('input', (e) => edit((p) => { p.color = e.target.value; }));
+$('#material-select').addEventListener('change', (e) => {
+  const key = e.target.value;
+  if (!MATERIALS[key]) return;
+  edit((p) => {
+    p.materialKey = key;
+    p.opacity = MATERIALS[key].opacity;
+    if (MATERIALS[key].color) p.color = MATERIALS[key].color;
+  });
+});
+$('#opacity').addEventListener('input', (e) => edit((p) => { p.opacity = Number(e.target.value); }));
+
+$('#file-input').addEventListener('change', (e) => { loadFiles(e.target.files); e.target.value = ''; });
+$('#sample-btn').addEventListener('click', loadSample);
+$('#clear-btn').addEventListener('click', () => {
+  clearParts();
+  state.files.forEach((f) => f.geometry.dispose());
+  state.files = [];
+  renderPartsList(); syncEditor(); updateChrome();
+});
+$('#split-toggle').addEventListener('change', (e) => { state.autoSplit = e.target.checked; if (state.files.length) rebuildParts(); });
+$('#up-axis').addEventListener('change', (e) => { state.upAxis = e.target.value; if (state.parts.length) { layoutModel(); updateChrome(); } });
+
+$('#speed').addEventListener('input', (e) => { state.rpm = Number(e.target.value); updateFrameInfo(); });
+document.querySelectorAll('[data-dir]').forEach((b) => b.addEventListener('click', () => {
+  state.dir = Number(b.dataset.dir);
+  document.querySelectorAll('[data-dir]').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+}));
+function syncPlay() {
+  const b = $('#play-btn');
+  b.textContent = state.playing ? 'Pause preview' : 'Play preview';
+  b.setAttribute('aria-pressed', String(state.playing));
+}
+$('#play-btn').addEventListener('click', () => { state.playing = !state.playing; syncPlay(); });
+
+document.querySelectorAll('[data-theme][role="radio"]').forEach((b) => b.addEventListener('click', () => {
+  state.theme = b.dataset.theme;
+  applyTheme();
+}));
+
+$('#size').addEventListener('change', (e) => { state.size = Number(e.target.value); });
+$('#fps').addEventListener('change', (e) => { state.delay = Number(e.target.value); updateFrameInfo(); });
+$('#frame-toggle').addEventListener('change', updateChrome);
+$('#reset-view').addEventListener('click', fitCamera);
+
+/* ---------- Drag and drop ---------- */
+
+const stage = $('#stage');
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; stage.classList.add('dragging'); });
+window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) stage.classList.remove('dragging'); });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  stage.classList.remove('dragging');
+  if (e.dataTransfer?.files?.length) loadFiles(e.dataTransfer.files);
+});
+
+/* ---------- Picking parts in the preview ---------- */
+
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || state.parts.length < 2) return;
+  const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
+  downAt = null;
+  if (moved > 5) return; // that was an orbit, not a click
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(state.parts.filter((p) => p.visible).map((p) => p.mesh), false);
+  select(hits.length ? hits[0].object.userData.partId : null);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !state.exporting && $('#overlay').hidden) select(null);
+});
+
+/* ---------- Resize and render loop ---------- */
+
+function resize() {
+  const w = viewportEl.clientWidth, h = viewportEl.clientHeight;
+  if (!w || !h || state.exporting) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  // The GIF is square and covers the narrower side of the preview
+  const s = Math.min(w, h) - 2;
+  const crop = $('#crop');
+  crop.style.width = crop.style.height = `${s}px`;
+  crop.style.left = `${(w - s) / 2}px`;
+  crop.style.top = `${(h - s) / 2}px`;
+}
+new ResizeObserver(resize).observe(viewportEl);
+
+const clock = new THREE.Clock();
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (state.exporting) return;
+  if (state.playing) turntable.rotation.y += state.dir * (state.rpm / 60) * Math.PI * 2 * dt;
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+/* ---------- GIF export ---------- */
+
+function showOverlay(mode) {
+  $('#overlay').hidden = false;
+  $('#progress-wrap').hidden = mode !== 'progress';
+  $('#result').hidden = mode !== 'result';
+  $('#ov-title').textContent = mode === 'progress' ? 'Creating GIF' : 'Your GIF is ready';
+  (mode === 'progress' ? $('#cancel-btn') : $('#download-btn')).focus();
+}
+
+async function exportGif() {
+  const size = state.size;
+  const ss = Math.min(2, 2048 / size); // render larger, then scale down for smoother edges
+  const rw = Math.round(size * ss);
+  const frames = frameCount();
+
+  const expCam = new THREE.PerspectiveCamera();
+  expCam.position.copy(camera.position);
+  expCam.quaternion.copy(camera.quaternion);
+  expCam.near = camera.near; expCam.far = camera.far;
+  const vfov = THREE.MathUtils.degToRad(camera.fov);
+  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
+  expCam.fov = THREE.MathUtils.radToDeg(Math.min(vfov, hfov));
+  expCam.aspect = 1;
+  expCam.updateProjectionMatrix();
+
+  const out = document.createElement('canvas');
+  out.width = out.height = size;
+  const octx = out.getContext('2d', { willReadFrequently: true });
+  octx.imageSmoothingQuality = 'high';
+
+  state.exporting = true;
+  state.cancelled = false;
+  state.parts.forEach(styleMesh); // drops the selection highlight
+  const prevRatio = renderer.getPixelRatio();
+  const prevSize = renderer.getSize(new THREE.Vector2());
+  const startAngle = turntable.rotation.y;
+  renderer.setPixelRatio(1);
+  renderer.setSize(rw, rw, false);
+
+  showOverlay('progress');
+  const fill = $('#bar-fill'), ptext = $('#progress-text');
+
+  let blob = null;
+  try {
+    blob = await encodeGif({
+      frameCount: frames,
+      width: size,
+      height: size,
+      delay: state.delay,
+      useDither: $('#dither').checked,
+      isCancelled: () => state.cancelled,
+      onProgress: (f, label) => { fill.style.width = `${(f * 100).toFixed(1)}%`; ptext.textContent = `${label}, ${Math.round(f * 100)}%`; },
+      renderFrame: (i) => {
+        turntable.rotation.y = startAngle + state.dir * (Math.PI * 2 * i) / frames;
+        renderer.render(scene, expCam);
+        octx.drawImage(renderer.domElement, 0, 0, rw, rw, 0, 0, size, size);
+        return out;
+      },
+    });
+  } catch (err) {
+    console.error(err);
+    toast('The GIF couldn’t be created. Try a smaller size or a lower frame rate.', 6000);
+  } finally {
+    turntable.rotation.y = startAngle;
+    renderer.setPixelRatio(prevRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    state.exporting = false;
+    state.parts.forEach(styleMesh);
+    resize();
+  }
+
+  if (!blob) { $('#overlay').hidden = true; return; }
+  if (state.gifUrl) URL.revokeObjectURL(state.gifUrl);
+  state.gifUrl = URL.createObjectURL(blob);
+  $('#result-img').src = state.gifUrl;
+  const name = state.files.length === 1 ? state.files[0].name : 'assembly';
+  $('#download-btn').href = state.gifUrl;
+  $('#download-btn').download = `${name}-turntable.gif`;
+  const mb = blob.size / (1024 * 1024);
+  $('#result-info').textContent = `${size} × ${size} px, ${frames} frames, ${mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(blob.size / 1024) + ' KB'}.`;
+  showOverlay('result');
+}
+
+$('#export-btn').addEventListener('click', exportGif);
+$('#cancel-btn').addEventListener('click', () => { state.cancelled = true; });
+$('#close-btn').addEventListener('click', () => { $('#overlay').hidden = true; $('#export-btn').focus(); });
+
+/* ---------- Start ---------- */
+
+applyTheme();
+syncPlay();
+renderPartsList();
+syncEditor();
+updateChrome();
+resize();
+tick();
