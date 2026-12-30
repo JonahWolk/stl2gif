@@ -17,7 +17,10 @@ const state = {
   rpm: 10,
   dir: 1,             // 1 = counterclockwise seen from above, -1 = clockwise
   playing: !reduceMotion,
-  theme: 'auto',
+  theme: 'auto',      // light, dark or auto; also sets the look of the controls
+  bg: 'theme',        // theme, color or image: what fills the GIF background
+  bgColor: '#dfe6f5',
+  bgImage: null,
   upAxis: 'z',
   autoSplit: true,
   delay: 30,
@@ -44,8 +47,8 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;
 
 const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 1000);
-const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
-keyLight.position.set(1, 2, 3);
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.7);
+keyLight.position.set(-60, 90, 40);
 camera.add(keyLight);
 scene.add(camera);
 // A soft light from behind the model picks out its silhouette
@@ -105,6 +108,12 @@ function toast(msg, ms = 3200) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => t.classList.remove('show'), ms);
 }
+// With one file loaded, its name is already on screen, so parts drop the repeated prefix
+function shortName(p) {
+  const f = state.files.length === 1 ? `${state.files[0].name}, ` : '';
+  const n = f && p.name.startsWith(f) ? p.name.slice(f.length) : p.name;
+  return f && n !== p.name ? n[0].toUpperCase() + n.slice(1) : n;
+}
 function baseName(file) { return file.replace(/\.stl$/i, ''); }
 function fmt(n) { return n.toLocaleString('en-US'); }
 function round(n) { return n >= 100 ? Math.round(n) : Math.round(n * 10) / 10; }
@@ -124,17 +133,60 @@ function paintRange(el) {
   el.style.setProperty('--p', `${p}%`);
 }
 
+/* ---------- Background ---------- */
+
+// An image fills the square GIF frame exactly, so what's inside the frame is what gets exported.
+// w and h are the canvas being drawn: the preview is wider than the frame, the export is the frame itself.
+function paintBackground(w = viewportEl.clientWidth, h = viewportEl.clientHeight) {
+  if (scene.background?.isTexture) scene.background.dispose();
+  if (state.bg !== 'image' || !state.bgImage || !w || !h) {
+    scene.background = new THREE.Color(state.bg === 'color' ? state.bgColor : cssVar('--viewport'));
+    return;
+  }
+  const scale = Math.min(window.devicePixelRatio, 2, 2048 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  const g = c.getContext('2d');
+  g.fillStyle = cssVar('--viewport');
+  g.fillRect(0, 0, c.width, c.height);
+  const side = Math.min(c.width, c.height);
+  const { width: iw, height: ih } = state.bgImage;
+  const crop = Math.min(iw, ih);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(state.bgImage, (iw - crop) / 2, (ih - crop) / 2, crop, crop, (c.width - side) / 2, (c.height - side) / 2, side, side);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  scene.background = tex;
+}
+
+async function setBackgroundImage(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    state.bgImage?.close();
+    state.bgImage = bitmap;
+    state.bg = 'image';
+    applyTheme();
+  } catch {
+    toast(`${file.name} couldn’t be read as an image. Try a PNG or JPG.`, 5000);
+  }
+}
+
 /* ---------- Theme ---------- */
 
 function applyTheme() {
   const resolved = state.theme === 'auto' ? (darkQuery.matches ? 'dark' : 'light') : state.theme;
   document.documentElement.dataset.theme = resolved;
-  scene.background = new THREE.Color(cssVar('--viewport'));
+  paintBackground();
   highlight.set(cssVar('--accent'));
   state.parts.forEach(styleMesh);
   updateGround();
   document.querySelectorAll('[data-theme][role="radio"]').forEach((b) =>
-    b.setAttribute('aria-checked', String(b.dataset.theme === state.theme)));
+    b.setAttribute('aria-checked', String(state.bg === 'theme' && b.dataset.theme === state.theme)));
+  $('#bg-color-field').toggleAttribute('data-on', state.bg === 'color');
+  $('#bg-image-label').toggleAttribute('data-on', state.bg === 'image');
+  $('#stage').toggleAttribute('data-custom-bg', state.bg !== 'theme');
 }
 darkQuery.addEventListener('change', () => { if (state.theme === 'auto') applyTheme(); });
 
@@ -152,7 +204,7 @@ function styleMesh(p) {
   m.opacity = p.opacity;
   m.transparent = p.opacity < 1;
   m.depthWrite = p.opacity >= 1;
-  m.envMapIntensity = preset.metalness ? 1.15 : 0.8;
+  m.envMapIntensity = preset.metalness ? 1.0 : 0.42;
   const showHighlight = !state.exporting && state.selected === p.id;
   m.emissive.copy(showHighlight ? highlight : new THREE.Color(0x000000));
   m.emissiveIntensity = showHighlight ? 0.28 : 0;
@@ -290,7 +342,7 @@ function fitCamera() {
 
 /* ---------- Loading ---------- */
 
-async function loadFiles(fileList, { replace = false } = {}) {
+async function loadFiles(fileList, { replace = false, prepare = {} } = {}) {
   const files = [...fileList].filter((f) => /\.stl$/i.test(f.name));
   const skipped = fileList.length - files.length;
   if (!files.length) { toast('Choose files ending in .stl.'); return; }
@@ -300,6 +352,7 @@ async function loadFiles(fileList, { replace = false } = {}) {
     try {
       const geometry = loader.parse(await file.arrayBuffer());
       if (!geometry.getAttribute('position') || geometry.getAttribute('position').count === 0) throw new Error('empty');
+      prepare[baseName(file.name)]?.(geometry);
       let name = baseName(file.name), n = 2;
       while (taken.has(name)) name = `${baseName(file.name)} (${n++})`;
       taken.add(name);
@@ -312,12 +365,31 @@ async function loadFiles(fileList, { replace = false } = {}) {
   rebuildParts();
 }
 
+// The two lock parts were exported with separate origins, so the inner is seated in the body here:
+// stand it up, turn it to its locked angle, then drop it to the floor of the cavity.
+function seatInner(geometry) {
+  geometry.translate(-14, -14.01, -0.21);
+  geometry.rotateX(-Math.PI / 2);
+  geometry.rotateY(118 * DEG);
+  geometry.translate(18.96, 25, 18.96);
+}
+
 async function loadSample() {
   try {
-    const res = await fetch('examples/sample-assembly.stl');
-    if (!res.ok) throw new Error(res.status);
-    const blob = await res.blob();
-    await loadFiles([new File([blob], 'sample-assembly.stl')], { replace: true });
+    const names = ['LockBody_Rev2.STL', 'Inner_Rev2.STL'];
+    const files = await Promise.all(names.map(async (name) => {
+      const res = await fetch(`examples/${name}`);
+      if (!res.ok) throw new Error(res.status);
+      return new File([await res.blob()], name);
+    }));
+    state.upAxis = 'y';
+    $('#up-axis').value = 'y';
+    await loadFiles(files, { replace: true, prepare: { Inner_Rev2: seatInner } });
+    // A glass body lets the inner show through
+    const body = state.parts.find((p) => p.name.startsWith('LockBody'));
+    Object.assign(body, { materialKey: 'glass', opacity: MATERIALS.glass.opacity });
+    styleMesh(body);
+    syncEditor();
   } catch {
     toast('The sample needs the page served from GitHub Pages or a local server.', 5000);
   }
@@ -344,7 +416,7 @@ function renderPartsList() {
     li.append(sw, nm, ct);
     if (part) {
       sw.style.background = part.color;
-      nm.textContent = part.name;
+      nm.textContent = shortName(part);
       nm.title = part.name;
       ct.textContent = fmt(part.triangles);
       ct.title = 'Triangles';
@@ -401,7 +473,7 @@ function targets() {
 function syncEditor() {
   const ts = targets();
   const single = state.selected !== null ? ts[0] : (state.parts.length === 1 ? state.parts[0] : null);
-  $('#edit-target').textContent = single ? single.name : 'all parts';
+  $('#edit-target').textContent = single ? shortName(single) : 'All parts';
   const same = (key) => ts.length && ts.every((p) => p[key] === ts[0][key]) ? ts[0][key] : null;
   const color = same('color');
   document.querySelectorAll('#palette button').forEach((b) =>
@@ -428,9 +500,9 @@ const MOVE_ROWS = [
   { axis: 'z', label: 'Back / forward' },
 ];
 const ROT_ROWS = [
-  { axis: 'x', label: 'Tilt (X)' },
-  { axis: 'y', label: 'Turn (Y, vertical)' },
-  { axis: 'z', label: 'Roll (Z)' },
+  { axis: 'x', label: 'Tilt X' },
+  { axis: 'y', label: 'Turn Y' },
+  { axis: 'z', label: 'Roll Z' },
 ];
 
 function singlePart() {
@@ -546,7 +618,7 @@ function syncTransform() {
   if (!has) return;
   $('#move-block').hidden = !p;
   $('#move-hint').hidden = !!p || state.parts.length < 2;
-  $('#transform-target').textContent = p ? p.name : 'the whole model';
+  $('#transform-target').textContent = p ? shortName(p) : 'The whole model';
   $('#reset-transform').textContent = p ? 'Reset this part' : 'Reset model rotation';
   if (p) AXES.forEach((ax) => {
     const inp = document.querySelector(`[data-move-input="${ax}"]`);
@@ -582,8 +654,8 @@ function updateChrome() {
   if (has) {
     $('#tb-name').textContent = state.files.length === 1 ? state.files[0].name : `${state.files.length} files`;
     $('#tb-name').title = state.files.map((f) => f.name).join(', ');
-    $('#tb-parts').textContent = fmt(state.parts.length);
-    $('#tb-tris').textContent = fmt(state.parts.reduce((s, p) => s + p.triangles, 0));
+    $('#tb-parts').textContent = `${fmt(state.parts.length)} ${state.parts.length === 1 ? 'part' : 'parts'}`;
+    $('#tb-tris').textContent = `${fmt(state.parts.reduce((s, p) => s + p.triangles, 0))} triangles`;
     const e = state.extents;
     $('#tb-ext').textContent = `${round(e.x)} × ${round(e.z)} × ${round(e.y)}`;
     $('#tb-ext').title = 'Width × depth × height in file units (usually mm)';
@@ -599,10 +671,10 @@ function updateFrameInfo() {
   const n = frameCount();
   const secs = (n * state.delay) / 1000;
   const step = 360 / n;
-  let text = `One full turn: ${n} frames, ${secs.toFixed(1)} s loop, ${step.toFixed(1)}° per frame.`;
-  if (step > 2.5) text += ' Over about 2° per frame the motion looks choppy. Lower the speed or raise the frame rate.';
-  else if (n > 400) text += ' That’s a long loop and a large file. Raise the speed or lower the frame rate to shrink it.';
-  if (state.delay === 20) text += ' Some apps play 50 fps GIFs slower than intended; 33 fps is the safest smooth choice.';
+  let text = `${n} frames, ${secs.toFixed(1)} s loop, ${step.toFixed(1)}° per frame.`;
+  if (step > 2.5) text += ' This will look choppy, so lower the speed.';
+  else if (n > 400) text += ' This will be a large file.';
+  if (state.delay === 20) text += ' Some apps play 50 fps slowly.';
   $('#frame-info').textContent = text;
   $('#speed-out').textContent = `${state.rpm} RPM`;
 }
@@ -674,8 +746,14 @@ $('#play-btn').addEventListener('click', () => { state.playing = !state.playing;
 
 document.querySelectorAll('[data-theme][role="radio"]').forEach((b) => b.addEventListener('click', () => {
   state.theme = b.dataset.theme;
+  state.bg = 'theme';
   applyTheme();
 }));
+
+for (const type of ['input', 'click']) {
+  $('#bg-color').addEventListener(type, (e) => { state.bgColor = e.target.value; state.bg = 'color'; applyTheme(); });
+}
+$('#bg-image').addEventListener('change', (e) => { if (e.target.files[0]) setBackgroundImage(e.target.files[0]); e.target.value = ''; });
 
 $('#size').addEventListener('change', (e) => { state.size = Number(e.target.value); });
 $('#fps').addEventListener('change', (e) => { state.delay = Number(e.target.value); updateFrameInfo(); });
@@ -726,6 +804,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  if (state.bg === 'image') paintBackground();
   // The GIF is square and covers the narrower side of the preview
   const s = Math.min(w, h) - 2;
   const crop = $('#crop');
@@ -784,6 +863,7 @@ async function exportGif() {
   const startAngle = turntable.rotation.y;
   renderer.setPixelRatio(1);
   renderer.setSize(rw, rw, false);
+  paintBackground(size, size);
 
   showOverlay('progress');
   const fill = $('#bar-fill'), ptext = $('#progress-text');
@@ -813,6 +893,7 @@ async function exportGif() {
     renderer.setPixelRatio(prevRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
     state.exporting = false;
+    paintBackground();
     state.parts.forEach(styleMesh);
     resize();
   }
@@ -846,7 +927,9 @@ updateChrome();
 resize();
 tick();
 
-// Let keyboard users open the file picker from the upload label
-$('#upload-label').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#file-input').click(); }
-});
+// Let keyboard users open the file pickers from their labels
+for (const [label, input] of [['#upload-label', '#file-input'], ['#bg-image-label', '#bg-image']]) {
+  $(label).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(input).click(); }
+  });
+}

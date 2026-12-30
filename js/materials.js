@@ -19,8 +19,7 @@ export const PALETTE = [
 ];
 
 // Colors handed out to parts after a split, so pieces are easy to tell apart.
-export const AUTO_COLORS = ['#c0c0c0', '#0000ff', '#ff0000', '#008000', '#ffff00', '#008080',
-  '#800080', '#ff00ff', '#808000', '#00ffff', '#800000', '#000080', '#00ff00', '#808080'];
+export const AUTO_COLORS = ['#c3c8d2', '#3f66c9', '#8b93a5', '#d98a3d', '#4f9a8b', '#b9566b', '#6d5fb0', '#5d6679'];
 
 // `color` is the natural tone, applied only when a preset sets one.
 export const MATERIALS = {

@@ -4,11 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>STL to GIF</title>
-  <meta name="description" content="Upload STL files, color and finish each part, and export a rotating turntable GIF. Runs entirely in your browser.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚙️</text></svg>">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet">
+  <meta name="description" content="Turn STL files into rotating GIFs. Color each part, set the spin and download, all in your browser.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="STL to GIF">
+  <meta property="og:description" content="Turn STL files into rotating GIFs, all in your browser.">
+  <meta property="og:url" content="https://jwolk.me/stl2gif/">
+  <meta property="og:image" content="https://jwolk.me/stl2gif/images/preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="images/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
   <script type="importmap">
   {
@@ -21,196 +25,59 @@
   </script>
 </head>
 <body>
-  <div class="app">
-    <aside class="panel" aria-label="Controls">
-      <header class="brand">
-        <h1>STL to GIF</h1>
-        <p>Turn a part or assembly into a turntable animation.</p>
-      </header>
-
-      <section class="group" aria-labelledby="h-files">
-        <h2 id="h-files">Files</h2>
-        <div class="row">
-          <label class="btn btn-primary" for="file-input" tabindex="0" id="upload-label">Upload STL files</label>
-          <input id="file-input" type="file" accept=".stl" multiple hidden>
-          <button id="clear-btn" class="btn" type="button" disabled>Clear all</button>
-        </div>
-        <p class="hint">Select several files at once to load an assembly exported one part per file.</p>
-        <label class="check">
-          <input id="split-toggle" type="checkbox" checked>
-          <span>Split each file into separate parts where the geometry doesn’t touch</span>
-        </label>
-        <label class="field">
-          <span>Up direction</span>
-          <select id="up-axis">
-            <option value="z">Z up (most CAD tools)</option>
-            <option value="y">Y up</option>
-          </select>
-        </label>
-      </section>
-
-      <section class="group" aria-labelledby="h-parts">
-        <h2 id="h-parts">Parts</h2>
-        <p id="parts-empty" class="hint">No parts yet. Upload an STL or try the sample assembly.</p>
-        <ul id="parts-list" class="parts" role="listbox" aria-label="Parts"></ul>
-      </section>
-
-      <section class="group" aria-labelledby="h-edit" id="editor">
-        <h2 id="h-edit">Color and material</h2>
-        <p class="editing">Editing <strong id="edit-target">all parts</strong></p>
-        <div id="palette" class="palette" role="group" aria-label="Color"></div>
-        <label class="field field-inline">
-          <span>Custom color</span>
-          <input id="custom-color" type="color" value="#c0c0c0">
-        </label>
-        <label class="field">
-          <span>Material</span>
-          <select id="material-select"></select>
-        </label>
-        <label class="field">
-          <span>Opacity <output id="opacity-out">100%</output></span>
-          <input id="opacity" type="range" min="0.1" max="1" step="0.05" value="1">
-        </label>
-      </section>
-
-      <section class="group" aria-labelledby="h-transform" id="transform" hidden>
-        <h2 id="h-transform">Position and rotation</h2>
-        <p class="editing">Changing <strong id="transform-target">the whole model</strong></p>
-        <p id="move-hint" class="hint">Select a single part to move it.</p>
-        <div id="move-block">
-          <div class="subhead">
-            <h3>Move</h3>
-            <label class="inline-select"><span>Step</span><select id="move-step" aria-label="Move step"></select></label>
-          </div>
-          <div id="move-rows"></div>
-        </div>
-        <div class="subhead"><h3>Rotate</h3></div>
-        <div id="rot-rows"></div>
-        <label class="check">
-          <input id="snap-toggle" type="checkbox" checked>
-          <span>Snap rotation to 5°</span>
-        </label>
-        <button id="reset-transform" class="btn" type="button">Reset model rotation</button>
-      </section>
-
-      <section class="group" aria-labelledby="h-motion">
-        <h2 id="h-motion">Rotation</h2>
-        <label class="field">
-          <span>Speed <output id="speed-out">10 RPM</output></span>
-          <input id="speed" type="range" min="2" max="40" step="1" value="10">
-        </label>
-        <div class="seg" role="radiogroup" aria-label="Direction, seen from above">
-          <button type="button" role="radio" data-dir="-1" aria-checked="false">Clockwise</button>
-          <button type="button" role="radio" data-dir="1" aria-checked="true">Counterclockwise</button>
-        </div>
-        <p class="hint">Direction is as seen from above the model.</p>
-        <button id="play-btn" class="btn" type="button" aria-pressed="true">Pause preview</button>
-      </section>
-
-      <section class="group" aria-labelledby="h-bg">
-        <h2 id="h-bg">Background</h2>
-        <div class="seg" role="radiogroup" aria-label="Background">
-          <button type="button" role="radio" data-theme="light" aria-checked="false">Light</button>
-          <button type="button" role="radio" data-theme="dark" aria-checked="false">Dark</button>
-          <button type="button" role="radio" data-theme="auto" aria-checked="true">Match device</button>
-        </div>
-        <label class="check">
-          <input id="shadow-toggle" type="checkbox" checked>
-          <span>Soft shadow under the model</span>
-        </label>
-      </section>
-
-      <section class="group" aria-labelledby="h-export">
-        <h2 id="h-export">Export</h2>
-        <div class="two">
-          <label class="field">
-            <span>Size</span>
-            <select id="size">
-              <option value="320">320 px</option>
-              <option value="480" selected>480 px</option>
-              <option value="640">640 px</option>
-              <option value="800">800 px</option>
-              <option value="1080">1080 px</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Frame rate</span>
-            <select id="fps">
-              <option value="20">50 fps</option>
-              <option value="30" selected>33 fps</option>
-              <option value="40">25 fps</option>
-              <option value="50">20 fps</option>
-              <option value="70">14 fps</option>
-            </select>
-          </label>
-        </div>
-        <label class="check">
-          <input id="dither" type="checkbox" checked>
-          <span>Dither to reduce color banding</span>
-        </label>
-        <label class="check">
-          <input id="frame-toggle" type="checkbox" checked>
-          <span>Show the GIF frame in the preview</span>
-        </label>
-        <p id="frame-info" class="hint"></p>
-        <button id="export-btn" class="btn btn-primary btn-wide" type="button" disabled>Create GIF</button>
-      </section>
-    </aside>
-
-    <main class="stage" id="stage">
-      <div id="viewport" class="viewport"></div>
-      <div id="crop" class="crop" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-
-      <div id="empty" class="empty">
-        <svg class="empty-art" viewBox="0 0 160 120" aria-hidden="true">
-          <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
-            <path d="M80 22 112 40v36L80 94 48 76V40Z"/>
-            <path d="M48 40l32 18 32-18M80 58v36" />
-            <path d="M80 58v36" stroke-dasharray="0"/>
-          </g>
-          <g fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round">
-            <path d="M28 82c-8 6-8 13 6 19 26 11 80 11 104-2 10-6 9-12-1-17"/>
-            <path d="M131 76l7 6-9 3"/>
-          </g>
-        </svg>
-        <p class="empty-title">Drop STL files here</p>
-        <p>Or upload them from the panel. Nothing leaves your computer.</p>
-        <button id="sample-btn" class="btn" type="button">Load sample assembly</button>
-      </div>
-
-      <dl id="titleblock" class="titleblock" hidden>
-        <div><dt>Model</dt><dd id="tb-name"></dd></div>
-        <div><dt>Parts</dt><dd id="tb-parts"></dd></div>
-        <div><dt>Triangles</dt><dd id="tb-tris"></dd></div>
-        <div><dt>Extents</dt><dd id="tb-ext"></dd></div>
-      </dl>
-
-      <p class="viewhint" id="viewhint" hidden>Drag to orbit, scroll to zoom, click a part to select it.</p>
-      <button id="reset-view" class="btn btn-small reset" type="button" hidden>Reset view</button>
-
-      <div id="overlay" class="overlay" hidden>
-        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ov-title">
-          <h2 id="ov-title">Creating GIF</h2>
-          <div id="progress-wrap">
-            <div class="bar"><div id="bar-fill"></div></div>
-            <p id="progress-text" class="hint">Rendering frames</p>
-            <button id="cancel-btn" class="btn" type="button">Cancel</button>
-          </div>
-          <div id="result" hidden>
-            <img id="result-img" alt="Rotating preview of the exported GIF">
-            <p id="result-info" class="hint"></p>
-            <div class="row">
-              <a id="download-btn" class="btn btn-primary" download="model.gif">Download GIF</a>
-              <button id="close-btn" class="btn" type="button">Back to editing</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    </main>
-  </div>
-  <noscript>This tool needs JavaScript to run.</noscript>
-  <script type="module" src="js/app.js"></script>
+<div id="app">
+<div class="dock left">
+  <h1>STL to GIF</h1>
+  <section class="block" id="b-files"><h2>Model</h2>
+    <div class="row"><label class="btn btn-primary" for="file-input" tabindex="0" role="button" id="upload-label">Upload STL files</label><input id="file-input" type="file" accept=".stl" multiple hidden><button id="clear-btn" class="btn" type="button" disabled>Clear all</button></div>
+    <label class="field"><span>Up direction</span><select id="up-axis"><option value="z">Z up (most CAD tools)</option><option value="y">Y up</option></select></label>
+    <label class="check"><input id="split-toggle" type="checkbox" checked><span>Split files into separate parts</span></label>
+  </section>
+  <section class="block" id="b-parts"><h2>Parts</h2><p id="parts-empty" class="hint">Upload an STL to see its parts.</p><ul id="parts-list" class="parts" role="listbox" aria-label="Parts"></ul></section>
+</div>
+<main class="stage" id="stage"><div id="viewport" class="viewport"></div><div id="crop" class="crop" aria-hidden="true"></div>
+    <div id="empty" class="empty"><p class="empty-title">Drop STL files here</p><p>Your files stay on your computer</p><button id="sample-btn" class="btn" type="button">Load sample lock</button></div>
+    <p id="titleblock" class="info" hidden><strong id="tb-name"></strong><span id="tb-parts"></span><span id="tb-tris"></span><span id="tb-ext"></span></p>
+    <p class="viewhint" id="viewhint" hidden>Drag to orbit, scroll to zoom, click a part to select it</p>
+    <button id="reset-view" class="btn reset" type="button" hidden>Reset view</button>
+    <div id="overlay" class="overlay" hidden><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ov-title"><h2 id="ov-title">Creating GIF</h2>
+      <div id="progress-wrap"><div class="bar"><div id="bar-fill"></div></div><p id="progress-text" class="hint"></p><button id="cancel-btn" class="btn" type="button">Cancel</button></div>
+      <div id="result" hidden><img id="result-img" alt="The exported GIF"><p id="result-info" class="hint"></p><div class="row"><a id="download-btn" class="btn btn-primary" download="model.gif">Download GIF</a><button id="close-btn" class="btn" type="button">Back to editing</button></div></div></div></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div></main>
+<div class="dock right">
+  <section class="block" id="editor"><h2>Color and material</h2><p class="editing"><strong id="edit-target">all parts</strong></p>
+    <div id="palette" class="palette" role="group" aria-label="Color"></div>
+    <label class="field inline"><span>Custom color</span><input id="custom-color" type="color" value="#c0c0c0"></label>
+    <label class="field"><span>Material</span><select id="material-select"></select></label>
+    <label class="field"><span>Opacity <output id="opacity-out">100%</output></span><input id="opacity" type="range" min="0.1" max="1" step="0.05" value="1"></label>
+  </section>
+  <section class="block" id="transform" hidden><h2>Position</h2><p class="editing"><strong id="transform-target">the whole model</strong></p>
+    <p id="move-hint" class="hint">Select a single part to move it.</p>
+    <div id="move-block"><div class="subhead"><h3>Move</h3><label class="inline-select"><span>Step</span><select id="move-step"></select></label></div><div id="move-rows"></div></div>
+    <div class="subhead"><h3>Rotate</h3><label class="check tight"><input id="snap-toggle" type="checkbox" checked><span>Snap to 5°</span></label></div>
+    <div id="rot-rows"></div><button id="reset-transform" class="btn" type="button">Reset model rotation</button>
+  </section>
+</div>
+<div class="strip">
+  <section class="block" id="b-motion"><h2>Rotation</h2>
+    <label class="field"><span>Speed <output id="speed-out">10 RPM</output></span><input id="speed" type="range" min="2" max="40" step="1" value="10"></label>
+    <div class="row"><div class="seg" role="radiogroup" aria-label="Direction, seen from above"><button type="button" role="radio" data-dir="-1" aria-checked="false" title="Clockwise, seen from above">Clockwise</button><button type="button" role="radio" data-dir="1" aria-checked="true" title="Counterclockwise, seen from above">Counterclockwise</button></div>
+    <button id="play-btn" class="btn" type="button">Pause preview</button></div>
+  </section>
+  <section class="block" id="b-bg"><h2>Background</h2>
+    <div class="seg" role="radiogroup" aria-label="Background"><button type="button" role="radio" data-theme="light" aria-checked="false">Light</button><button type="button" role="radio" data-theme="dark" aria-checked="false">Dark</button><button type="button" role="radio" data-theme="auto" aria-checked="true">Match device</button></div>
+    <div class="row"><label class="btn color-btn" id="bg-color-field"><input id="bg-color" type="color" value="#dfe6f5">Color</label><label class="btn" for="bg-image" tabindex="0" role="button" id="bg-image-label">Upload image</label><input id="bg-image" type="file" accept="image/*" hidden></div>
+    <label class="check"><input id="shadow-toggle" type="checkbox" checked><span>Shadow under the model</span></label>
+  </section>
+  <section class="block" id="b-export"><h2>GIF</h2>
+    <div class="two"><label class="field"><span>Size</span><select id="size"><option value="320">320 px</option><option value="480" selected>480 px</option><option value="640">640 px</option><option value="800">800 px</option><option value="1080">1080 px</option></select></label>
+    <label class="field"><span>Frame rate</span><select id="fps"><option value="20">50 fps</option><option value="30" selected>33 fps</option><option value="40">25 fps</option><option value="50">20 fps</option><option value="70">14 fps</option></select></label></div>
+    <div class="checks"><label class="check"><input id="dither" type="checkbox" checked><span>Smooth color banding</span></label><label class="check"><input id="frame-toggle" type="checkbox" checked><span>Show GIF frame</span></label></div>
+    <p id="frame-info" class="hint"></p><button id="export-btn" class="btn btn-primary" type="button" disabled>Create GIF</button>
+  </section>
+</div>
+</div>
+<noscript>This tool needs JavaScript to run.</noscript>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>

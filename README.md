@@ -13,7 +13,7 @@ A browser tool that turns STL files into rotating turntable GIFs. Upload a part 
 - Move a selected part left/right, up/down and back/forward, with an adjustable step
 - Rotate a selected part, or the whole model, on all three axes, with optional 5° snapping
 - Rotation speed slider (RPM) and clockwise or counterclockwise direction
-- Light, dark, or match-device background
+- Light, dark, or match-device background, any color you pick, or your own image
 - GIF size from 320 to 1080 px, frame rates from 14 to 50 fps, optional dithering
 - Preview of the finished GIF before you download it
 
@@ -38,11 +38,11 @@ Then open http://localhost:8000. An internet connection is needed the first time
 
 ## How to use it
 
-1. Select **Upload STL files**, drop files onto the preview, or try **Load sample assembly**.
+1. Select **Upload STL files**, drop files onto the preview, or try **Load sample lock**.
 2. If the model lies on its side, switch **Up direction** between Z up and Y up.
 3. Pick **All parts** or a single part, then choose a color, material and opacity.
 4. To reposition a part, select it and use **Move** and **Rotate**. With **All parts** selected, **Rotate** turns the whole model, which is handy for standing it up the way you want.
-5. Set the speed and direction. The corner marks in the preview show the square area the GIF captures. Orbit and zoom until the framing looks right.
+5. Set the speed and direction. The outline in the preview shows the square area the GIF captures. A background image fills that square. Orbit and zoom until the framing looks right.
 6. Choose a size and frame rate, select **Create GIF**, check the result, and select **Download GIF**.
 
 ## Notes and limits
@@ -64,7 +64,9 @@ js/app.js             viewer, controls and part selection
 js/splitter.js        splits a mesh into connected parts
 js/materials.js       color palette and material presets
 js/gif-export.js      renders frames and encodes the GIF
-examples/             sample assembly STL
+examples/             sample lock, two STL parts
+fonts/                Hanken Grotesk (OFL)
+images/               favicon and link preview
 ```
 
 ## Credits
